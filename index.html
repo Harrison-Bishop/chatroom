@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>P2P Chat Room</title>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+:root{--bg:#f6f5f1;--card:#fff;--tx:#1d1d1b;--mut:#6b6a64;--bd:#dcdad2;--a:#2f6fed;--mine:#dfe9ff;--err:#c0392b}
+@media (prefers-color-scheme:dark){:root{--bg:#171716;--card:#232321;--tx:#eeede8;--mut:#9a988f;--bd:#3a3935;--a:#6b9bff;--mine:#26334f;--err:#ff7b6b;color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+main{max-width:640px;height:100%;margin:0 auto;padding:16px;display:flex;flex-direction:column}
+h1{font-size:22px;margin:0 0 4px}
+.s{color:var(--mut);margin:0 0 14px;font-size:14px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx);cursor:pointer}
+button.p{background:var(--a);border-color:var(--a);color:#fff}
+button:disabled{opacity:.5}
+input{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);min-width:0}
+#codeIn{width:100px;text-transform:uppercase;letter-spacing:3px;text-align:center}
+#st{font-size:14px;color:var(--mut);min-height:21px;margin:0 0 8px}
+#chat{flex:1;min-height:0;display:flex;flex-direction:column}
+#top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:6px}
+#roomcode{font-weight:700;letter-spacing:4px;font-size:22px}
+#users{font-size:13px;color:var(--mut)}
+#log{flex:1;overflow-y:auto;background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:6px}
+.m{max-width:85%;padding:6px 10px;border-radius:10px;background:var(--bg);word-wrap:break-word;overflow-wrap:anywhere}
+.m.me{align-self:flex-end;background:var(--mine)}
+.m b{display:block;font-size:12px;color:var(--mut);font-weight:600}
+.sys{align-self:center;font-size:13px;color:var(--mut)}
+#send{display:flex;gap:8px;margin-top:8px}
+#msg{flex:1}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<div id="setup">
+  <h1>P2P Chat Room</h1>
+  <p class="s">One person hosts and gets a 4-letter code. Everyone else types the code to join.</p>
+  <div class="card">
+    <div class="row" style="margin-bottom:10px">
+      <input id="name" maxlength="20" placeholder="Your name">
+    </div>
+    <div class="row">
+      <button class="p" id="bHost">Host a room</button>
+      <span class="s" style="margin:0">or</span>
+      <input id="codeIn" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters">
+      <button id="bJoin">Join</button>
+    </div>
+  </div>
+</div>
+
+<p id="st"></p>
+
+<div id="chat" class="hide">
+  <div id="top"><span id="roomcode"></span><span id="users"></span></div>
+  <div id="log"></div>
+  <div id="send">
+    <input id="msg" maxlength="500" placeholder="Type a message" autocomplete="off">
+    <button class="p" id="bSend">Send</button>
+  </div>
+</div>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+const PREFIX='p2pchatroom-';
+const status=t=>$('st').textContent=t;
+let pr,conn,isHost=false,myName='',conns={};
+
+const clean=(s,n=20)=>String(s||'').replace(/\s+/g,' ').trim().slice(0,n);
+const randCode=()=>{const c='ABCDEFGHJKLMNPQRSTUVWXYZ';let s='';for(let i=0;i<4;i++)s+=c[Math.floor(Math.random()*c.length)];return s};
+function getName(){myName=clean($('name').value)||('Guest'+Math.floor(100+Math.random()*900));return myName}
+
+/* ---------- UI ---------- */
+function add(el){const l=$('log');const stick=l.scrollTop+l.clientHeight>=l.scrollHeight-40;l.appendChild(el);if(stick)l.scrollTop=l.scrollHeight}
+function showMsg(m){
+  const d=document.createElement('div');d.className='m'+(m.from===pr.id?' me':'');
+  const b=document.createElement('b');b.textContent=m.name;
+  const t=document.createElement('span');t.textContent=m.text;
+  d.append(b,t);add(d);
+}
+function showSys(text){const d=document.createElement('div');d.className='sys';d.textContent=text;add(d)}
+function showUsers(list){$('users').textContent=list.length+' here: '+list.join(', ')}
+function enterChat(code){
+  $('setup').classList.add('hide');$('chat').classList.remove('hide');
+  $('roomcode').textContent=code;$('msg').focus();
+}
+
+/* ---------- host ---------- */
+function broadcast(m){Object.values(conns).forEach(x=>x.c.open&&x.c.send(m))}
+function userList(){return [myName,...Object.values(conns).map(x=>x.name)]}
+function pushUsers(){const l=userList();showUsers(l);broadcast({t:'users',list:l})}
+function sys(text){showSys(text);broadcast({t:'sys',text})}
+function post(from,name,text){const m={t:'msg',from,name,text};showMsg(m);broadcast(m)}
+
+function startHost(){
+  getName();isHost=true;$('bHost').disabled=true;status('Creating room…');
+  const code=randCode();
+  pr=new Peer(PREFIX+code);
+  pr.on('open',()=>{status('');enterChat(code);showSys('Room created. Share the code '+code+' with friends.');showUsers([myName])});
+  pr.on('error',e=>{
+    if(e.type==='unavailable-id'){pr.destroy();startHost()}
+    else{status('Error: '+e.type);$('bHost').disabled=false}
+  });
+  pr.on('connection',c=>{
+    c.on('data',m=>{
+      if(!m||typeof m!=='object')return;
+      if(m.t==='hello'&&!conns[c.peer]){
+        const name=clean(m.name)||'Guest';
+        conns[c.peer]={c,name};
+        c.send({t:'welcome',users:userList().concat(name)});
+        sys(name+' joined');pushUsers();
+      }else if(m.t==='chat'&&conns[c.peer]){
+        const text=clean(m.text,500);if(text)post(c.peer,conns[c.peer].name,text);
+      }
+    });
+    c.on('close',()=>{const u=conns[c.peer];if(!u)return;delete conns[c.peer];sys(u.name+' left');pushUsers()});
+  });
+}
+
+/* ---------- guest ---------- */
+function startJoin(){
+  const code=clean($('codeIn').value,4).toUpperCase();
+  if(code.length!==4){status('Enter the 4-letter code.');return}
+  getName();isHost=false;$('bJoin').disabled=true;status('Connecting…');
+  pr=new Peer();
+  pr.on('open',()=>{
+    conn=pr.connect(PREFIX+code,{serialization:'json'});
+    const to=setTimeout(()=>{if(!conn.open){status('Could not connect. Check the code or try again.');$('bJoin').disabled=false}},15000);
+    conn.on('open',()=>{clearTimeout(to);status('');enterChat(code);conn.send({t:'hello',name:myName})});
+    conn.on('data',m=>{
+      if(m.t==='msg')showMsg(m);
+      else if(m.t==='sys')showSys(m.text);
+      else if(m.t==='users')showUsers(m.list);
+      else if(m.t==='welcome')showUsers(m.users);
+    });
+    conn.on('close',()=>{showSys('The host left. This room is closed.');$('msg').disabled=true;$('bSend').disabled=true});
+  });
+  pr.on('error',e=>{status(e.type==='peer-unavailable'?'No room with that code.':'Error: '+e.type);$('bJoin').disabled=false});
+}
+
+/* ---------- sending ---------- */
+function sendMsg(){
+  const text=clean($('msg').value,500);if(!text)return;
+  $('msg').value='';
+  if(isHost)post(pr.id,myName,text);
+  else if(conn&&conn.open)conn.send({t:'chat',text});
+}
+$('bHost').onclick=startHost;
+$('bJoin').onclick=startJoin;
+$('bSend').onclick=sendMsg;
+$('msg').onkeydown=e=>{if(e.key==='Enter')sendMsg()};
+$('codeIn').onkeydown=e=>{if(e.key==='Enter')startJoin()};
+</script>
+</body>
+</html>
