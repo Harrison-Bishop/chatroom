@@ -70,6 +70,34 @@ input{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--bd)
 const $=id=>document.getElementById(id);
 const PREFIX='p2pchatroom-';
 const status=t=>$('st').textContent=t;
+
+/* ---------- TURN relay setup ----------
+   Paste your Metered credentials URL between the quotes, e.g.
+   'https://YOURAPP.metered.live/api/v1/turn/credentials?apiKey=YOURKEY'
+   Leave it empty to use direct connections only (STUN). */
+const TURN_URL='';
+/* OR paste the "ICE Servers Array" from your Metered dashboard here, e.g.
+   [{urls:'turn:standard.relay.metered.ca:80',username:'USER',credential:'PASS'}, ...] */
+const TURN_SERVERS=[
+  {urls:'stun:stun.relay.metered.ca:80'},
+  {urls:'turn:global.relay.metered.ca:80', username:'bfe4f5221d35aa812337ce0f', credential:'Jc5XbBicC1JBlYxZ'},
+  {urls:'turn:global.relay.metered.ca:80?transport=tcp', username:'bfe4f5221d35aa812337ce0f', credential:'Jc5XbBicC1JBlYxZ'},
+  {urls:'turn:global.relay.metered.ca:443', username:'bfe4f5221d35aa812337ce0f', credential:'Jc5XbBicC1JBlYxZ'},
+  {urls:'turns:global.relay.metered.ca:443?transport=tcp', username:'bfe4f5221d35aa812337ce0f', credential:'Jc5XbBicC1JBlYxZ'}
+];
+let iceCache;
+async function ice(){
+  if(iceCache)return iceCache;
+  const stun=[{urls:'stun:stun.l.google.com:19302'}];
+  if(TURN_SERVERS.length)return iceCache=stun.concat(TURN_SERVERS);
+  if(!TURN_URL)return iceCache=stun;
+  try{
+    const r=await fetch(TURN_URL);if(!r.ok)throw new Error(r.status);
+    iceCache=stun.concat(await r.json());
+  }catch(e){console.warn('TURN fetch failed, using STUN only',e);iceCache=stun}
+  return iceCache;
+}
+
 let pr,conn,isHost=false,myName='',conns={};
 
 const clean=(s,n=20)=>String(s||'').replace(/\s+/g,' ').trim().slice(0,n);
@@ -98,10 +126,10 @@ function pushUsers(){const l=userList();showUsers(l);broadcast({t:'users',list:l
 function sys(text){showSys(text);broadcast({t:'sys',text})}
 function post(from,name,text){const m={t:'msg',from,name,text};showMsg(m);broadcast(m)}
 
-function startHost(){
+async function startHost(){
   getName();isHost=true;$('bHost').disabled=true;status('Creating room…');
   const code=randCode();
-  pr=new Peer(PREFIX+code);
+  pr=new Peer(PREFIX+code,{config:{iceServers:await ice()}});
   pr.on('open',()=>{status('');enterChat(code);showSys('Room created. Share the code '+code+' with friends.');showUsers([myName])});
   pr.on('error',e=>{
     if(e.type==='unavailable-id'){pr.destroy();startHost()}
@@ -124,11 +152,11 @@ function startHost(){
 }
 
 /* ---------- guest ---------- */
-function startJoin(){
+async function startJoin(){
   const code=clean($('codeIn').value,4).toUpperCase();
   if(code.length!==4){status('Enter the 4-letter code.');return}
   getName();isHost=false;$('bJoin').disabled=true;status('Connecting…');
-  pr=new Peer();
+  pr=new Peer(undefined,{config:{iceServers:await ice()}});
   pr.on('open',()=>{
     conn=pr.connect(PREFIX+code,{serialization:'json'});
     const to=setTimeout(()=>{if(!conn.open){status('Could not connect. Check the code or try again.');$('bJoin').disabled=false}},15000);
